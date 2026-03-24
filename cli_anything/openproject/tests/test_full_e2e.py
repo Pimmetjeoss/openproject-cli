@@ -36,6 +36,8 @@ from cli_anything.openproject.core import (
     attachment as attach_mod,
     analysis as analysis_mod,
     sprint as sprint_mod,
+    calendar as cal_mod,
+    import_plan as import_plan_mod,
 )
 from cli_anything.openproject.utils.openproject_backend import (
     OpenProjectError,
@@ -1254,3 +1256,395 @@ class TestSprintPlanning:
         print(f"\n  WPs with story points: {len(wps_with_sp)}/{len(wps)}")
         for wp in wps_with_sp:
             print(f"    [{wp['id']}] {wp['subject']}: {wp['story_points']} SP")
+
+
+# ---------------------------------------------------------------------------
+# WP text search
+# ---------------------------------------------------------------------------
+
+class TestWPSearch:
+    def test_search_by_subject(self, session, test_project):
+        """Create a WP, search for it by subject text, verify found."""
+        wp = wp_mod.create_work_package(
+            session,
+            project_ref=str(test_project["id"]),
+            subject="Design Phase Alpha",
+            schedule_manually=True,
+        )
+        assert wp["id"] > 0
+
+        results = wp_mod.search_work_packages(
+            session, "Alpha", project_ref=str(test_project["id"])
+        )
+        assert isinstance(results, list)
+        assert len(results) >= 1
+        found_ids = [r["id"] for r in results]
+        assert wp["id"] in found_ids
+        print(f"\n  Searched 'Alpha' in project {test_project['id']}: found {len(results)} WPs")
+
+    def test_search_no_results(self, session, test_project):
+        """Search for non-existent text returns empty list."""
+        results = wp_mod.search_work_packages(
+            session, "ZZZNonExistentText999", project_ref=str(test_project["id"])
+        )
+        assert isinstance(results, list)
+        assert len(results) == 0
+
+    def test_search_global(self, session):
+        """Search across all projects (no project filter)."""
+        results = wp_mod.search_work_packages(session, "Ontwerp")
+        assert isinstance(results, list)
+        # May or may not find results depending on data
+        print(f"\n  Global search 'Ontwerp': found {len(results)} WPs")
+
+
+# ---------------------------------------------------------------------------
+# Remaining hours on WP update
+# ---------------------------------------------------------------------------
+
+class TestRemainingHoursUpdate:
+    def test_set_remaining_hours(self, session, test_project):
+        """Create WP, set remaining hours, verify in summary."""
+        wp = wp_mod.create_work_package(
+            session,
+            project_ref=str(test_project["id"]),
+            subject="Task With Remaining",
+            estimated_hours=8,
+            schedule_manually=True,
+        )
+        assert wp["id"] > 0
+
+        updated = wp_mod.update_work_package(
+            session, wp["id"], remaining_hours=4.0
+        )
+        assert updated["remaining_hours"] == 4.0
+        print(f"\n  WP {wp['id']}: remaining_hours={updated['remaining_hours']}")
+
+    def test_set_remaining_hours_zero(self, session, test_project):
+        """Set remaining hours to 0."""
+        wp = wp_mod.create_work_package(
+            session,
+            project_ref=str(test_project["id"]),
+            subject="Task Zero Remaining",
+            estimated_hours=8,
+            schedule_manually=True,
+        )
+        updated = wp_mod.update_work_package(
+            session, wp["id"], remaining_hours=0
+        )
+        assert updated["remaining_hours"] == 0.0
+        print(f"\n  WP {wp['id']}: remaining_hours={updated['remaining_hours']}")
+
+
+# ---------------------------------------------------------------------------
+# Non-working days / Calendar
+# ---------------------------------------------------------------------------
+
+class TestCalendar:
+    def test_list_non_working_days(self, session):
+        """List non-working days — may be empty, that's fine."""
+        result = cal_mod.list_non_working_days(session)
+        assert isinstance(result, list)
+        for d in result:
+            assert "date" in d
+            assert "name" in d
+        print(f"\n  Non-working days: {len(result)}")
+        for d in result[:5]:
+            print(f"    {d['date']}: {d['name']}")
+
+    def test_list_non_working_days_by_year(self, session):
+        """List non-working days filtered by year."""
+        result = cal_mod.list_non_working_days(session, year=2026)
+        assert isinstance(result, list)
+        for d in result:
+            assert d["date"] is None or d["date"].startswith("2026")
+        print(f"\n  Non-working days in 2026: {len(result)}")
+
+    def test_working_days_calculation(self, session):
+        """Calculate working days for a known range."""
+        result = cal_mod.get_working_days_between(
+            session, "2026-03-23", "2026-03-27"
+        )
+        assert isinstance(result, dict)
+        assert result["start_date"] == "2026-03-23"
+        assert result["end_date"] == "2026-03-27"
+        assert result["total_days"] == 5
+        # Mon-Fri = 5 working days (unless there's a holiday)
+        assert result["working_days"] >= 3  # At minimum, even with holidays
+        assert result["working_days"] <= 5
+        assert result["weekends_excluded"] == 0  # Mon-Fri has no weekends
+        print(f"\n  Working days 2026-03-23 to 2026-03-27: {result['working_days']}")
+
+    def test_working_days_with_weekend(self, session):
+        """Calculate working days over a period including weekends."""
+        result = cal_mod.get_working_days_between(
+            session, "2026-03-23", "2026-03-29"
+        )
+        assert isinstance(result, dict)
+        assert result["total_days"] == 7
+        assert result["weekends_excluded"] == 2  # Sat + Sun
+        assert result["working_days"] <= 5
+        print(f"\n  Working days 2026-03-23 to 2026-03-29: {result['working_days']} (weekends: {result['weekends_excluded']})")
+
+    def test_working_days_reversed_dates(self, session):
+        """End before start returns 0."""
+        result = cal_mod.get_working_days_between(
+            session, "2026-03-27", "2026-03-23"
+        )
+        assert result["working_days"] == 0
+        assert result["total_days"] == 0
+
+
+# ---------------------------------------------------------------------------
+# Plan import (batch create from JSON)
+# ---------------------------------------------------------------------------
+
+class TestPlanImport:
+    def test_import_plan_from_file(self, session, test_project, tmp_dir):
+        """Import a plan JSON with 3 WPs and 2 relations, verify created."""
+        plan_data = {
+            "work_packages": [
+                {
+                    "ref": "design",
+                    "subject": "Design Phase",
+                    "type": "Task",
+                    "estimated_hours": 40,
+                    "start_date": "2026-04-01",
+                    "due_date": "2026-04-12",
+                    "parent_ref": None,
+                    "schedule_manually": True,
+                },
+                {
+                    "ref": "build",
+                    "subject": "Build Phase",
+                    "type": "Task",
+                    "estimated_hours": 80,
+                    "parent_ref": None,
+                    "schedule_manually": True,
+                },
+                {
+                    "ref": "test",
+                    "subject": "Test Phase",
+                    "type": "Task",
+                    "estimated_hours": 24,
+                    "parent_ref": None,
+                    "schedule_manually": True,
+                },
+            ],
+            "relations": [
+                {"from_ref": "build", "to_ref": "design", "type": "follows", "lag": 0},
+                {"from_ref": "test", "to_ref": "build", "type": "follows", "lag": 0},
+            ],
+        }
+
+        # Write plan to temp file
+        plan_file = os.path.join(tmp_dir, "test_plan.json")
+        with open(plan_file, "w") as f:
+            json.dump(plan_data, f)
+
+        result = import_plan_mod.import_plan_from_file(
+            session, str(test_project["id"]), plan_file
+        )
+        assert result["created_work_packages"] == 3
+        assert result["created_relations"] == 2
+        assert len(result["ref_map"]) == 3
+        assert "design" in result["ref_map"]
+        assert "build" in result["ref_map"]
+        assert "test" in result["ref_map"]
+        print(f"\n  Imported plan: {result['created_work_packages']} WPs, {result['created_relations']} rels")
+        print(f"    ref_map: {result['ref_map']}")
+
+        # Verify WPs exist
+        wps = wp_mod.list_work_packages(session, project_ref=str(test_project["id"]))
+        wp_subjects = {wp["subject"] for wp in wps}
+        assert "Design Phase" in wp_subjects
+        assert "Build Phase" in wp_subjects
+        assert "Test Phase" in wp_subjects
+
+        # Verify relations exist
+        build_id = result["ref_map"]["build"]
+        build_wp = wp_mod.get_work_package(session, build_id)
+        rel_types = [r["type"] for r in build_wp.get("relations", [])]
+        assert "follows" in rel_types or "precedes" in rel_types
+        print(f"    Build WP relations: {build_wp.get('relations', [])}")
+
+    def test_import_plan_with_hierarchy(self, session, test_project, tmp_dir):
+        """Import plan with parent/child WPs."""
+        plan_data = {
+            "work_packages": [
+                {
+                    "ref": "parent",
+                    "subject": "Parent Task Import",
+                    "type": "Task",
+                    "parent_ref": None,
+                    "schedule_manually": True,
+                },
+                {
+                    "ref": "child1",
+                    "subject": "Child 1 Import",
+                    "type": "Task",
+                    "parent_ref": "parent",
+                    "schedule_manually": True,
+                },
+                {
+                    "ref": "child2",
+                    "subject": "Child 2 Import",
+                    "type": "Task",
+                    "parent_ref": "parent",
+                    "schedule_manually": True,
+                },
+            ],
+            "relations": [],
+        }
+
+        plan_file = os.path.join(tmp_dir, "test_plan_hierarchy.json")
+        with open(plan_file, "w") as f:
+            json.dump(plan_data, f)
+
+        result = import_plan_mod.import_plan_from_file(
+            session, str(test_project["id"]), plan_file
+        )
+        assert result["created_work_packages"] == 3
+
+        # Verify hierarchy
+        parent_id = result["ref_map"]["parent"]
+        child1_id = result["ref_map"]["child1"]
+        child2_id = result["ref_map"]["child2"]
+
+        child1_wp = wp_mod.get_work_package(session, child1_id)
+        child2_wp = wp_mod.get_work_package(session, child2_id)
+        assert child1_wp["parent_id"] == parent_id
+        assert child2_wp["parent_id"] == parent_id
+        print(f"\n  Imported hierarchy: parent={parent_id}, child1={child1_id}, child2={child2_id}")
+
+    def test_import_file_not_found(self, session, test_project):
+        """Import non-existent file raises FileNotFoundError."""
+        with pytest.raises(FileNotFoundError):
+            import_plan_mod.import_plan_from_file(
+                session, str(test_project["id"]),
+                "/nonexistent/path/plan.json",
+            )
+
+
+# ---------------------------------------------------------------------------
+# Pagination support
+# ---------------------------------------------------------------------------
+
+class TestPagination:
+    def test_list_all_work_packages_global(self, session):
+        """List all WPs globally; should succeed even with many WPs."""
+        wps = wp_mod.list_work_packages(session)
+        assert isinstance(wps, list)
+        assert len(wps) > 0
+        print(f"\n  Global WP list (paginated): {len(wps)} work packages")
+
+    def test_list_work_packages_project(self, session, test_project):
+        """Create several WPs and list them; verify pagination works."""
+        # Create 3 WPs
+        for i in range(3):
+            wp_mod.create_work_package(
+                session,
+                project_ref=str(test_project["id"]),
+                subject=f"Pagination Test {i}",
+                schedule_manually=True,
+            )
+        wps = wp_mod.list_work_packages(
+            session, project_ref=str(test_project["id"])
+        )
+        assert len(wps) >= 3
+        print(f"\n  Project WPs (paginated): {len(wps)}")
+
+    def test_list_users_paginated(self, session):
+        """List all users — should work without error."""
+        users = session.api.list_users()
+        assert isinstance(users, list)
+        assert len(users) > 0
+        print(f"\n  Users (paginated): {len(users)}")
+
+    def test_list_relations_paginated(self, session):
+        """List all relations — should work without error."""
+        rels = session.api.list_relations()
+        assert isinstance(rels, list)
+        print(f"\n  Relations (paginated): {len(rels)}")
+
+
+# ---------------------------------------------------------------------------
+# Project copy
+# ---------------------------------------------------------------------------
+
+class TestProjectCopy:
+    def test_copy_project_with_wps_and_relations(self, session):
+        """Create a project with 2 WPs and 1 relation, copy it, verify."""
+        uid = str(int(time.time() * 1000))[-8:]
+        # Create source project
+        source = proj_mod.create_project(
+            session,
+            name=f"Copy Source {uid}",
+            identifier=f"copy-src-{uid}",
+        )
+        new_proj = None
+        try:
+            # Create 2 WPs
+            wp1 = wp_mod.create_work_package(
+                session, str(source["id"]),
+                "WP Alpha", estimated_hours=8,
+                start_date="2026-05-01", due_date="2026-05-05",
+                schedule_manually=True,
+            )
+            wp2 = wp_mod.create_work_package(
+                session, str(source["id"]),
+                "WP Beta", estimated_hours=16,
+                schedule_manually=True,
+            )
+
+            # Create relation: wp2 follows wp1
+            rel_mod.add_relation(
+                session,
+                from_id=wp2["id"],
+                to_id=wp1["id"],
+                relation_type="follows",
+            )
+
+            # Copy
+            result = proj_mod.copy_project(
+                session,
+                str(source["id"]),
+                f"Copy Target {uid}",
+                f"copy-tgt-{uid}",
+            )
+            new_proj = result["new_project"]
+            assert result["copied_work_packages"] == 2
+            assert result["copied_relations"] >= 1
+            print(f"\n  Copied project: {result['source_project']} -> {new_proj['name']}")
+            print(f"    WPs: {result['copied_work_packages']}, Relations: {result['copied_relations']}")
+
+            # Verify new project has WPs
+            new_wps = wp_mod.list_work_packages(
+                session, project_ref=str(new_proj["id"])
+            )
+            assert len(new_wps) == 2
+            new_subjects = {wp["subject"] for wp in new_wps}
+            assert "WP Alpha" in new_subjects
+            assert "WP Beta" in new_subjects
+
+            # Verify new project has relations
+            new_wp_ids = {wp["id"] for wp in new_wps}
+            all_rels = rel_mod.list_relations(session)
+            project_rels = [
+                r for r in all_rels
+                if r.get("from_id") in new_wp_ids or r.get("to_id") in new_wp_ids
+            ]
+            assert len(project_rels) >= 1
+            print(f"    New project relations: {len(project_rels)}")
+
+        finally:
+            # Cleanup both projects
+            try:
+                if new_proj:
+                    proj_mod.delete_project(session, str(new_proj["id"]))
+            except OpenProjectError:
+                pass
+            try:
+                proj_mod.delete_project(session, str(source["id"]))
+            except OpenProjectError:
+                pass

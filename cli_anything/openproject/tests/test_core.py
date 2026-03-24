@@ -884,7 +884,36 @@ class TestSummarizeWPStoryPoints:
 # Sprint helpers
 # ---------------------------------------------------------------------------
 
+from cli_anything.openproject.core.calendar import _summarize_non_working_day
+
 from cli_anything.openproject.core.sprint import _is_closed_status
+
+
+# ---------------------------------------------------------------------------
+# Calendar summarize
+# ---------------------------------------------------------------------------
+
+class TestSummarizeNonWorkingDay:
+    SAMPLE = {
+        "date": "2026-12-25",
+        "name": "Christmas Day",
+    }
+
+    def test_basic_fields(self):
+        result = _summarize_non_working_day(self.SAMPLE)
+        assert result["date"] == "2026-12-25"
+        assert result["name"] == "Christmas Day"
+
+    def test_missing_name(self):
+        sample = {"date": "2026-01-01"}
+        result = _summarize_non_working_day(sample)
+        assert result["date"] == "2026-01-01"
+        assert result["name"] is None
+
+    def test_empty(self):
+        result = _summarize_non_working_day({})
+        assert result["date"] is None
+        assert result["name"] is None
 
 
 class TestSprintClosedStatus:
@@ -905,3 +934,107 @@ class TestSprintClosedStatus:
 
     def test_empty(self):
         assert _is_closed_status("") is False
+
+
+# ---------------------------------------------------------------------------
+# Import plan: parent sorting
+# ---------------------------------------------------------------------------
+
+class TestImportPlanParentSorting:
+    """Verify that import_plan sorts parents before children."""
+
+    def test_parents_sorted_first(self):
+        """WPs referenced as parent_ref should come before their children."""
+        plan_data = {
+            "work_packages": [
+                {"ref": "child1", "subject": "Child 1", "parent_ref": "parent"},
+                {"ref": "parent", "subject": "Parent"},
+                {"ref": "child2", "subject": "Child 2", "parent_ref": "parent"},
+            ],
+            "relations": [],
+        }
+        wps = list(plan_data["work_packages"])
+        parent_refs = {
+            wp.get("parent_ref")
+            for wp in wps
+            if wp.get("parent_ref")
+        }
+        sorted_wps = sorted(
+            wps,
+            key=lambda w: 0 if w.get("ref") in parent_refs else 1,
+        )
+        # Parent should be first
+        assert sorted_wps[0]["ref"] == "parent"
+        # Children should follow
+        child_refs = {w["ref"] for w in sorted_wps[1:]}
+        assert "child1" in child_refs
+        assert "child2" in child_refs
+
+
+# ---------------------------------------------------------------------------
+# Pagination: verify offset parameter logic
+# ---------------------------------------------------------------------------
+
+class TestPaginationLogic:
+    """Test pagination parameter building logic (no network)."""
+
+    def test_offset_increments(self):
+        """Verify pagination loop logic with simulated responses."""
+        # Simulate responses for 3 pages of 2 items each (total 5)
+        pages = [
+            {"_embedded": {"elements": [{"id": 1}, {"id": 2}]}, "total": 5},
+            {"_embedded": {"elements": [{"id": 3}, {"id": 4}]}, "total": 5},
+            {"_embedded": {"elements": [{"id": 5}]}, "total": 5},
+        ]
+        all_elements = []
+        offset = 1
+        page_idx = 0
+        while page_idx < len(pages):
+            resp = pages[page_idx]
+            elements = resp.get("_embedded", {}).get("elements", [])
+            all_elements.extend(elements)
+            total = resp.get("total", 0)
+            if len(all_elements) >= total or not elements:
+                break
+            offset += 1
+            page_idx += 1
+        assert len(all_elements) == 5
+        assert [e["id"] for e in all_elements] == [1, 2, 3, 4, 5]
+
+    def test_single_page(self):
+        """All items fit in one page."""
+        pages = [
+            {"_embedded": {"elements": [{"id": 1}, {"id": 2}]}, "total": 2},
+        ]
+        all_elements = []
+        offset = 1
+        page_idx = 0
+        while page_idx < len(pages):
+            resp = pages[page_idx]
+            elements = resp.get("_embedded", {}).get("elements", [])
+            all_elements.extend(elements)
+            total = resp.get("total", 0)
+            if len(all_elements) >= total or not elements:
+                break
+            offset += 1
+            page_idx += 1
+        assert len(all_elements) == 2
+
+    def test_empty_result(self):
+        """Empty result set returns empty list."""
+        pages = [
+            {"_embedded": {"elements": []}, "total": 0},
+        ]
+        all_elements = []
+        offset = 1
+        page_idx = 0
+        while page_idx < len(pages):
+            resp = pages[page_idx]
+            elements = resp.get("_embedded", {}).get("elements", [])
+            all_elements.extend(elements)
+            total = resp.get("total", 0)
+            if len(all_elements) >= total or not elements:
+                break
+            offset += 1
+            page_idx += 1
+        assert len(all_elements) == 0

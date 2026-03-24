@@ -30,7 +30,7 @@ DEFAULT_BASE_URL = os.environ.get(
 )
 DEFAULT_API_KEY = os.environ.get(
     "OPENPROJECT_API_KEY",
-    "",  # Set OPENPROJECT_API_KEY env var or pass --api-key
+    "",
 )
 
 _CANDIDATE_URLS = [
@@ -290,8 +290,20 @@ class OpenProjectAPI:
         if filters:
             import json
             params["filters"] = json.dumps(filters)
-        resp = self.get(path, **params)
-        return resp.get("_embedded", {}).get("elements", [])
+
+        # Paginate through all results
+        all_elements: list[dict] = []
+        offset = 1
+        while True:
+            params["offset"] = offset
+            resp = self.get(path, **params)
+            elements = resp.get("_embedded", {}).get("elements", [])
+            all_elements.extend(elements)
+            total = resp.get("total", 0)
+            if len(all_elements) >= total or not elements:
+                break
+            offset += 1
+        return all_elements
 
     def get_work_package(self, wp_id: int) -> dict:
         return self.get(f"work_packages/{wp_id}")
@@ -364,8 +376,17 @@ class OpenProjectAPI:
     # -- users -----------------------------------------------------------
 
     def list_users(self, page_size: int = 200) -> list[dict]:
-        resp = self.get("users", pageSize=page_size)
-        return resp.get("_embedded", {}).get("elements", [])
+        all_elements: list[dict] = []
+        offset = 1
+        while True:
+            resp = self.get("users", pageSize=page_size, offset=offset)
+            elements = resp.get("_embedded", {}).get("elements", [])
+            all_elements.extend(elements)
+            total = resp.get("total", 0)
+            if len(all_elements) >= total or not elements:
+                break
+            offset += 1
+        return all_elements
 
     def get_user(self, user_id: int) -> dict:
         return self.get(f"users/{user_id}")
@@ -400,8 +421,17 @@ class OpenProjectAPI:
     # -- relations -------------------------------------------------------
 
     def list_relations(self, page_size: int = 200) -> list[dict]:
-        resp = self.get("relations", pageSize=page_size)
-        return resp.get("_embedded", {}).get("elements", [])
+        all_elements: list[dict] = []
+        offset = 1
+        while True:
+            resp = self.get("relations", pageSize=page_size, offset=offset)
+            elements = resp.get("_embedded", {}).get("elements", [])
+            all_elements.extend(elements)
+            total = resp.get("total", 0)
+            if len(all_elements) >= total or not elements:
+                break
+            offset += 1
+        return all_elements
 
     def list_wp_relations(self, wp_id: int) -> list[dict]:
         resp = self.get(f"work_packages/{wp_id}/relations")
@@ -439,8 +469,19 @@ class OpenProjectAPI:
             params["filters"] = json.dumps([
                 {"project": {"operator": "=", "values": [str(project_id)]}}
             ])
-        resp = self.get("memberships", **params)
-        return resp.get("_embedded", {}).get("elements", [])
+
+        all_elements: list[dict] = []
+        offset = 1
+        while True:
+            params["offset"] = offset
+            resp = self.get("memberships", **params)
+            elements = resp.get("_embedded", {}).get("elements", [])
+            all_elements.extend(elements)
+            total = resp.get("total", 0)
+            if len(all_elements) >= total or not elements:
+                break
+            offset += 1
+        return all_elements
 
     def create_membership(
         self,
@@ -534,8 +575,19 @@ class OpenProjectAPI:
             params["filters"] = json.dumps([
                 {"work_package": {"operator": "=", "values": [str(wp_id)]}}
             ])
-        resp = self.get("time_entries", **params)
-        return resp.get("_embedded", {}).get("elements", [])
+
+        all_elements: list[dict] = []
+        offset = 1
+        while True:
+            params["offset"] = offset
+            resp = self.get("time_entries", **params)
+            elements = resp.get("_embedded", {}).get("elements", [])
+            all_elements.extend(elements)
+            total = resp.get("total", 0)
+            if len(all_elements) >= total or not elements:
+                break
+            offset += 1
+        return all_elements
 
     def create_time_entry(
         self,
@@ -762,6 +814,19 @@ class OpenProjectAPI:
 
     def delete_attachment(self, attachment_id: int) -> dict:
         return self.delete(f"attachments/{attachment_id}")
+
+    # -- non-working days ----------------------------------------------------
+
+    def list_non_working_days(self, year: int | None = None) -> list[dict]:
+        """List non-working days (holidays)."""
+        params: dict[str, Any] = {}
+        if year:
+            import json
+            params["filters"] = json.dumps([
+                {"date": {"operator": "<>d", "values": [f"{year}-01-01", f"{year}-12-31"]}}
+            ])
+        resp = self.get("days/non_working", **params)
+        return resp.get("_embedded", {}).get("elements", [])
 
     # -- memberships (extended) ----------------------------------------------
 

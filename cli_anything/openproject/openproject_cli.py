@@ -48,6 +48,8 @@ from cli_anything.openproject.core import (
     attachment as attach_mod,
     sprint as sprint_mod,
     analysis as analysis_mod,
+    calendar as cal_mod,
+    import_plan as import_plan_mod,
 )
 from cli_anything.openproject.core.session import Session
 from cli_anything.openproject.utils.openproject_backend import (
@@ -256,6 +258,27 @@ def project_delete(project_ref: str, yes: bool):
         _handle_error(e)
 
 
+@project.command("copy")
+@click.argument("source_ref")
+@click.option("--name", "-n", required=True, help="New project name")
+@click.option("--identifier", "-i", default=None, help="New project identifier")
+def project_copy(source_ref: str, name: str, identifier: str | None):
+    """Copy a project including work packages and relations."""
+    try:
+        result = proj_mod.copy_project(
+            get_session(), source_ref, name, identifier
+        )
+        new_proj = result["new_project"]
+        msg = (
+            f"Copied '{result['source_project']}' -> '{new_proj['name']}' "
+            f"(ID: {new_proj['id']}, {result['copied_work_packages']} WPs, "
+            f"{result['copied_relations']} relations)"
+        )
+        output(result, msg)
+    except OpenProjectError as e:
+        _handle_error(e)
+
+
 # ---------------------------------------------------------------------------
 # WORK PACKAGE commands
 # ---------------------------------------------------------------------------
@@ -340,6 +363,7 @@ def wp_create(
 @click.option("--status", default=None, help="New status")
 @click.option("--assignee", "-a", default=None, type=int, help="New assignee (0 to unassign)")
 @click.option("--estimate", "-e", default=None, type=float, help="Estimated hours")
+@click.option("--remaining", default=None, type=float, help="Remaining hours")
 @click.option("--start", default=None, help="Start date (YYYY-MM-DD)")
 @click.option("--due", default=None, help="Due date (YYYY-MM-DD)")
 @click.option("--percent", default=None, type=int, help="Percentage done (0-100)")
@@ -353,6 +377,7 @@ def wp_create(
 def wp_update(
     wp_id: int, subject: str | None, status: str | None,
     assignee: int | None, estimate: float | None,
+    remaining: float | None,
     start: str | None, due: str | None, percent: int | None,
     priority: str | None, description: str | None,
     parent: int | None, manual_schedule: bool | None,
@@ -364,7 +389,8 @@ def wp_update(
         result = wp_mod.update_work_package(
             get_session(), wp_id,
             subject=subject, status=status, assignee_id=assignee,
-            estimated_hours=estimate, start_date=start, due_date=due,
+            estimated_hours=estimate, remaining_hours=remaining,
+            start_date=start, due_date=due,
             percentage_done=percent, priority=priority,
             description=description, parent_id=parent,
             schedule_manually=manual_schedule,
@@ -412,6 +438,18 @@ def wp_tree(project: str | None):
             click.echo(json.dumps(tree, indent=2, default=str))
         else:
             _print_tree(tree, indent=0)
+    except OpenProjectError as e:
+        _handle_error(e)
+
+
+@wp.command("search")
+@click.argument("text")
+@click.option("--project", "-p", default=None, help="Project ID or identifier")
+def wp_search(text: str, project: str | None):
+    """Search work packages by subject text."""
+    try:
+        result = wp_mod.search_work_packages(get_session(), text, project_ref=project)
+        output(result, f"Found {len(result)} work packages matching '{text}'")
     except OpenProjectError as e:
         _handle_error(e)
 
@@ -1093,6 +1131,24 @@ def plan_sprint_board(version_id: int):
         _handle_error(e)
 
 
+@plan.command("import")
+@click.option("--project", "-p", required=True, help="Project ID or identifier")
+@click.option("--file", "-f", "file_path", required=True, help="JSON plan file")
+def plan_import(project: str, file_path: str):
+    """Import a project plan from a JSON file."""
+    try:
+        result = import_plan_mod.import_plan_from_file(
+            get_session(), project, file_path
+        )
+        msg = (
+            f"Imported {result['created_work_packages']} work packages "
+            f"and {result['created_relations']} relations"
+        )
+        output(result, msg)
+    except (OpenProjectError, FileNotFoundError) as e:
+        _handle_error(e)
+
+
 # ---------------------------------------------------------------------------
 # EXPORT commands
 # ---------------------------------------------------------------------------
@@ -1750,6 +1806,38 @@ def attachment_delete(attachment_id: int, yes: bool):
 
 
 # ---------------------------------------------------------------------------
+# CALENDAR commands
+# ---------------------------------------------------------------------------
+
+@cli.group()
+def calendar():
+    """View working days and holidays."""
+
+
+@calendar.command("holidays")
+@click.option("--year", "-y", default=None, type=int, help="Filter by year")
+def calendar_holidays(year: int | None):
+    """List non-working days (holidays)."""
+    try:
+        result = cal_mod.list_non_working_days(get_session(), year=year)
+        output(result, f"Found {len(result)} non-working days")
+    except OpenProjectError as e:
+        _handle_error(e)
+
+
+@calendar.command("working-days")
+@click.option("--start", required=True, help="Start date YYYY-MM-DD")
+@click.option("--end", required=True, help="End date YYYY-MM-DD")
+def calendar_working_days(start: str, end: str):
+    """Count working days between two dates."""
+    try:
+        result = cal_mod.get_working_days_between(get_session(), start, end)
+        output(result, f"{result['working_days']} working days between {start} and {end}")
+    except OpenProjectError as e:
+        _handle_error(e)
+
+
+# ---------------------------------------------------------------------------
 # INFO command
 # ---------------------------------------------------------------------------
 
@@ -1801,8 +1889,8 @@ def repl():
         _skin.error(f"Cannot connect: {e}")
 
     commands = {
-        "project": "Manage projects (list, show, create, update, delete)",
-        "wp": "Manage work packages (list, show, create, update, delete, assign, tree)",
+        "project": "Manage projects (list, show, create, update, delete, copy)",
+        "wp": "Manage work packages (list, show, create, update, delete, assign, tree, search)",
         "user": "Manage users (list, show, create, create-machine, delete, machines, workload)",
         "relation": "Manage relations (list, add, delete)",
         "membership": "Manage memberships (list, add, update, delete)",
@@ -1818,7 +1906,8 @@ def repl():
         "query": "Manage saved queries (list, show, delete)",
         "board": "View Kanban boards (list, show)",
         "attachment": "Manage WP attachments (list, show, upload, download, delete)",
-        "plan": "Planning tools (gantt, critical-path, schedule, workload, dependencies, progress, capacity, timeline, sprint, burndown, velocity, sprint-board)",
+        "plan": "Planning tools (gantt, critical-path, schedule, workload, dependencies, progress, capacity, timeline, sprint, burndown, velocity, sprint-board, import)",
+        "calendar": "View working days and holidays (holidays, working-days)",
         "export": "Export data (json, csv)",
         "info": "Show instance info",
         "help": "Show this help",

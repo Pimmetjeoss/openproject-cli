@@ -48,6 +48,20 @@ def list_work_packages(
     return [_summarize_wp(wp) for wp in wps]
 
 
+def search_work_packages(
+    session: Session,
+    text: str,
+    project_ref: str | None = None,
+) -> list[dict]:
+    """Search work packages by subject text."""
+    project_id = None
+    if project_ref:
+        project_id = session.api.resolve_project_id(project_ref)
+    filters = [{"subjectOrId": {"operator": "**", "values": [text]}}]
+    wps = session.api.list_work_packages(project_id=project_id, filters=filters)
+    return [_summarize_wp(wp) for wp in wps]
+
+
 def get_work_package(session: Session, wp_id: int) -> dict:
     """Get full work package details."""
     wp = session.api.get_work_package(wp_id)
@@ -118,6 +132,7 @@ def update_work_package(
     status: str | None = None,
     assignee_id: int | None = None,
     estimated_hours: float | None = None,
+    remaining_hours: float | None = None,
     start_date: str | None = None,
     due_date: str | None = None,
     percentage_done: int | None = None,
@@ -147,6 +162,8 @@ def update_work_package(
         fields["scheduleManually"] = schedule_manually
     if estimated_hours is not None:
         fields["estimatedTime"] = _hours_to_duration(estimated_hours)
+    if remaining_hours is not None:
+        fields["remainingTime"] = _hours_to_duration(remaining_hours)
     if story_points is not None:
         fields["storyPoints"] = story_points
 
