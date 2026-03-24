@@ -1,0 +1,21 @@
+version: "3.8"
+
+services:
+  openproject:
+    image: openproject/openproject:15
+    container_name: openproject
+    ports:
+      - "8090:80"
+    environment:
+      OPENPROJECT_SECRET_KEY_BASE: "secret_key_base_for_dev_only_change_in_production"
+      OPENPROJECT_HOST__NAME: "localhost:8090"
+      OPENPROJECT_HTTPS: "false"
+      OPENPROJECT_DEFAULT__LANGUAGE: "en"
+    volumes:
+      - op-data:/var/openproject/assets
+      - op-pgdata:/var/openproject/pgdata
+    restart: unless-stopped
+
+volumes:
+  op-data:
+  op-pgdata:
