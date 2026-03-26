@@ -1648,3 +1648,42 @@ class TestProjectCopy:
                 proj_mod.delete_project(session, str(source["id"]))
             except OpenProjectError:
                 pass
+
+
+# ---------------------------------------------------------------------------
+# Lookup commands
+# ---------------------------------------------------------------------------
+
+class TestLookupCommands:
+    def test_list_statuses(self, session):
+        """List statuses with id, name, isClosed."""
+        statuses = session.get_statuses()
+        assert len(statuses) > 0
+        names = [s["name"] for s in statuses]
+        assert "New" in names
+        assert "Closed" in names
+        print(f"\n  Statuses: {len(statuses)}")
+
+    def test_list_types(self, session):
+        """List types with id, name, isMilestone."""
+        types = session.get_types()
+        assert len(types) > 0
+        names = [t["name"] for t in types]
+        assert "Task" in names
+        assert "Milestone" in names
+        print(f"\n  Types: {len(types)}")
+
+    def test_list_priorities(self, session):
+        """List priorities with id, name."""
+        priorities = session.get_priorities()
+        assert len(priorities) > 0
+        names = [p["name"] for p in priorities]
+        assert "Normal" in names
+        print(f"\n  Priorities: {len(priorities)}")
+
+    def test_list_roles(self, session):
+        """List roles with id, name."""
+        roles = session.get_roles()
+        assert len(roles) > 0
+        assert any(r["name"] for r in roles)
+        print(f"\n  Roles: {len(roles)}")

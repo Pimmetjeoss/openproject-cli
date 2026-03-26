@@ -1868,6 +1868,63 @@ def info():
 
 
 # ---------------------------------------------------------------------------
+# LOOKUP commands (status, type, priority, role)
+# ---------------------------------------------------------------------------
+
+@cli.group()
+def lookup():
+    """List valid values for statuses, types, priorities, roles."""
+
+
+@lookup.command("statuses")
+def lookup_statuses():
+    """List all work package statuses."""
+    try:
+        s = get_session()
+        statuses = s.get_statuses()
+        result = [{"id": st["id"], "name": st["name"], "is_closed": st.get("isClosed", False)} for st in statuses]
+        output(result)
+    except OpenProjectError as e:
+        _handle_error(e)
+
+
+@lookup.command("types")
+def lookup_types():
+    """List all work package types."""
+    try:
+        s = get_session()
+        types = s.get_types()
+        result = [{"id": t["id"], "name": t["name"], "color": t.get("color"), "is_milestone": t.get("isMilestone", False)} for t in types]
+        output(result)
+    except OpenProjectError as e:
+        _handle_error(e)
+
+
+@lookup.command("priorities")
+def lookup_priorities():
+    """List all priority levels."""
+    try:
+        s = get_session()
+        priorities = s.get_priorities()
+        result = [{"id": p["id"], "name": p["name"], "position": p.get("position"), "is_default": p.get("isDefault", False)} for p in priorities]
+        output(result)
+    except OpenProjectError as e:
+        _handle_error(e)
+
+
+@lookup.command("roles")
+def lookup_roles():
+    """List all available roles."""
+    try:
+        s = get_session()
+        roles = s.get_roles()
+        result = [{"id": r["id"], "name": r["name"]} for r in roles]
+        output(result)
+    except OpenProjectError as e:
+        _handle_error(e)
+
+
+# ---------------------------------------------------------------------------
 # REPL
 # ---------------------------------------------------------------------------
 
@@ -1909,6 +1966,7 @@ def repl():
         "plan": "Planning tools (gantt, critical-path, schedule, workload, dependencies, progress, capacity, timeline, sprint, burndown, velocity, sprint-board, import)",
         "calendar": "View working days and holidays (holidays, working-days)",
         "export": "Export data (json, csv)",
+        "lookup": "List valid values (statuses, types, priorities, roles)",
         "info": "Show instance info",
         "help": "Show this help",
         "quit": "Exit the REPL",
